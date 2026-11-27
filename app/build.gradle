@@ -1,0 +1,42 @@
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+android {
+    namespace = "com.family.myhome"
+    compileSdk = 36
+
+    // 매번 같은 서명으로 만들어서, 이미 설치한 앱 위에 그대로 덮어 설치(업데이트)할 수 있게 해요.
+    signingConfigs {
+        debug {
+            storeFile file('../signing/myhome.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+
+    defaultConfig {
+        applicationId "com.family.myhome"
+        minSdk = 26
+        targetSdk = 34
+        versionCode = (System.getenv("BUILD_NUMBER") ?: "1").toInteger()
+        versionName = "1." + (System.getenv("BUILD_NUMBER") ?: "0")
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
