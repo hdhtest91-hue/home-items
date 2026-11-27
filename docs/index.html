@@ -310,6 +310,7 @@ svg.editing .room.active .spot.on{stroke-dasharray:none}
   <form id="gateForm" novalidate>
     <h1>우리집 물품관리</h1>
     <p class="hint">가족끼리 함께 쓰는 물품 관리 앱이에요. 공유받은 가족 비밀번호를 입력해 주세요. 이 기기에서는 한 번만 입력하면 돼요.</p>
+    <div class="field" id="g-api-row" hidden><label for="g-api">서버 주소 (구글 Apps Script 웹 앱 주소)</label><input id="g-api" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" inputmode="url" autocapitalize="off" spellcheck="false"><p class="hint">처음 한 번만 넣으면 돼요. 이 기기에 저장돼요. 관리자에게 받은 주소를 그대로 붙여넣어 주세요.</p></div>
     <div class="field"><label for="g-pin">가족 비밀번호</label><input id="g-pin" type="password" autocomplete="off"></div>
     <div class="field"><label for="g-name">내 이름 (기록에 표시돼요)</label><input id="g-name" maxlength="20" placeholder="예: 엄마"></div>
     <p class="err" id="gateErr"></p>
@@ -580,9 +581,13 @@ S.view=lsGet('hx.view')==='cat'?'cat':'loc'; // 위치별 보기 / 분류별 보
 // 안드로이드 앱은 config.js의 API_URL(Apps Script 웹 앱 주소)로 일반 인터넷 요청을 보내요.
 // API_URL이 비어 있고 Apps Script 안에서 열었을 때만 예전 방식(google.script.run)을 써요.
 const CFG=window.HX_CONFIG||{};
-const API_URL=(CFG.API_URL||'').trim();
+let API_URL=((CFG.API_URL||'').trim()||lsGet('hx.api')).trim();
+const API_RE=/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/;
+// 앱(서버 주소가 필요한 곳)에서 config.js에 주소가 없으면, 처음 화면에서 직접 넣게 해요
+const needApi=()=>!(CFG.API_URL||'').trim()&&typeof google==='undefined';
 function call(action,payload,timeoutMs){
   if(!API_URL){
+    if(typeof google==='undefined') return Promise.reject(new Error('서버 주소가 아직 없어요. 처음 화면에서 서버 주소(구글 Apps Script 웹 앱 주소)를 넣어 주세요.'));
     return new Promise((resolve,reject)=>{
       google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).api(action,S.pin,payload||null);
     });
@@ -925,11 +930,17 @@ $('s-test').addEventListener('click',e=>setCall('testKakao',null,e.currentTarget
 function showGate(msg){
   $('gate').hidden=false; $('gateErr').textContent=msg||'';
   $('g-pin').value=''; $('g-name').value=S.name;
-  setTimeout(()=>$('g-pin').focus(),0);
+  const na=needApi(); $('g-api-row').hidden=!na; if(na) $('g-api').value=API_URL;
+  setTimeout(()=>(na&&!API_URL?$('g-api'):$('g-pin')).focus(),0);
 }
 $('gateForm').addEventListener('submit',async e=>{
   e.preventDefault();
   const pin=$('g-pin').value.trim(), name=$('g-name').value.trim();
+  if(needApi()){
+    const u=$('g-api').value.trim();
+    if(!API_RE.test(u)){ $('gateErr').textContent='서버 주소가 올바르지 않아요. https://script.google.com/macros/s/…/exec 모양이어야 해요.'; return; }
+    API_URL=u; lsSet('hx.api',u);
+  }
   if(!name){ $('gateErr').textContent='기록에 남길 이름을 입력해 주세요.'; return; }
   const btn=$('gateBtn'); btn.disabled=true; $('gateErr').textContent='';
   S.pin=pin;
@@ -1949,7 +1960,7 @@ $('kakaoSender').addEventListener('click',e=>{ e.preventDefault(); if(S.appUrl) 
 
 // ---------- start ----------
 render();
-if(!S.pin||!S.name) showGate(''); else refresh(true);
+if(needApi()&&!API_URL||!S.pin||!S.name) showGate(''); else refresh(true);
 // 다른 가족이 바꾼 내용을 30초마다 가져와요 (화면이 보일 때만)
 setInterval(()=>{ if(!document.hidden&&$('gate').hidden&&!S.editing&&!document.querySelector('dialog[open]')) refresh(false); },30000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden&&$('gate').hidden) refresh(false); });
