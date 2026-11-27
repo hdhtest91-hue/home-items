@@ -1,0 +1,20 @@
+{
+  "name": "home-items",
+  "version": "1.0.0",
+  "private": true,
+  "description": "우리집 물품관리 (안드로이드 앱)",
+  "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/browser": "^8.0.5",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/filesystem": "^8.1.5",
+    "@capacitor/share": "^8.0.3"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "^8.6.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

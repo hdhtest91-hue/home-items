@@ -1,0 +1,11 @@
+{
+  "appId": "com.family.homeitems",
+  "appName": "우리집 물품관리",
+  "webDir": "docs",
+  "android": {
+    "allowMixedContent": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}
