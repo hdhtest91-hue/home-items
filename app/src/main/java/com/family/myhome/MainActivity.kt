@@ -33,6 +33,8 @@ class MainActivity : Activity() {
     private var tab = 0
     private val navIcons = ArrayList<IconView>(); private val navLabels = ArrayList<TextView>(); private val navPills = ArrayList<FrameLayout>()
     private var photoCb: ((String?) -> Unit)? = null
+    private var scanCb: ((String?) -> Unit)? = null
+    private val urlCache = android.util.LruCache<String, android.graphics.Bitmap>(6 * 1024 * 1024)
     private var pendingBytes: ByteArray? = null
     private var joinState = ""
     private var senderOpened = false
@@ -41,6 +43,7 @@ class MainActivity : Activity() {
     private val tick = object : Runnable { override fun run() { if (repo.connected && repo.busy == 0 && gateLayer.visibility != View.VISIBLE) repo.refresh(); handler.postDelayed(this, 30000) } }
 
     companion object {
+        const val REQ_SCAN_CAMERA = 17; const val REQ_SCAN_GALLERY = 18
         const val REQ_CAMERA = 11; const val REQ_GALLERY = 12; const val REQ_SAVE = 13; const val REQ_IMPORT_XLSX = 14; const val REQ_NOTIFY = 16
         const val XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         private const val MAX_FILE = 30L * 1024 * 1024
@@ -68,6 +71,7 @@ class MainActivity : Activity() {
         screens[tab]?.refresh() // 날짜가 바뀌었을 수 있어요
         handler.removeCallbacks(tick); handler.postDelayed(tick, 30000)
         if (repo.connected && gateLayer.visibility != View.VISIBLE) repo.refresh()
+        if (repo.connected && repo.kakao == null) repo.loadKakao { }
         if (joinState.isNotEmpty()) pollJoin(0)
         if (senderOpened) { senderOpened = false; repo.loadKakao { screens[3]?.refresh() } }
     }
@@ -221,6 +225,38 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    // ---------- 라벨 사진으로 읽기 ----------
+    fun pickScanPhoto(camera: Boolean, cb: (String?) -> Unit) {
+        scanCb = cb
+        try {
+            if (camera) {
+                java.io.File(PhotoProvider.dir(this), "capture.jpg").delete()
+                val uri = PhotoProvider.uriFor("capture.jpg")
+                val i = Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, uri).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                i.clipData = ClipData.newRawUri("", uri)
+                startActivityForResult(i, REQ_SCAN_CAMERA)
+            } else startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE), REQ_SCAN_GALLERY)
+        } catch (e: Exception) { scanCb = null; toast(this, if (camera) "카메라를 열 수 없어요." else "사진을 고를 수 없어요.") }
+    }
+    private fun scanAsync(uri: Uri, deleteAfter: Boolean) {
+        val cb = scanCb; scanCb = null
+        Thread {
+            val b64 = Photos.scanJpeg(this, uri)
+            if (deleteAfter) java.io.File(PhotoProvider.dir(this), "capture.jpg").delete()
+            runOnUiThread { cb?.invoke(b64) }
+        }.start()
+    }
+    // 인터넷에 있는 제품 사진 후보(작은 그림)를 내려받아 화면에 보여 줘요
+    fun loadThumb(url: String, view: android.widget.ImageView) {
+        view.tag = url
+        urlCache.get(url)?.let { view.setImageBitmap(it); return }
+        Thread {
+            val bytes = Net.fetchBytes(url)
+            val bmp = bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+            if (bmp != null) { urlCache.put(url, bmp); runOnUiThread { if (view.tag == url) view.setImageBitmap(bmp) } }
+        }.start()
+    }
+
     // ---------- 엑셀 ----------
     private fun stamp(): String = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"))
     fun exportXlsx() {
@@ -283,6 +319,8 @@ class MainActivity : Activity() {
         when (req) {
             REQ_CAMERA -> if (res == RESULT_OK) photoAsync(PhotoProvider.uriFor("capture.jpg"), true) else photoCb = null
             REQ_GALLERY -> if (res == RESULT_OK && uri != null) photoAsync(uri, false) else photoCb = null
+            REQ_SCAN_CAMERA -> if (res == RESULT_OK) scanAsync(PhotoProvider.uriFor("capture.jpg"), true) else scanCb = null
+            REQ_SCAN_GALLERY -> if (res == RESULT_OK && uri != null) scanAsync(uri, false) else scanCb = null
             REQ_SAVE -> {
                 val bytes = pendingBytes; pendingBytes = null
                 if (res == RESULT_OK && uri != null && bytes != null) {

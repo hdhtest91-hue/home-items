@@ -141,6 +141,24 @@ class SettingsScreen(act: MainActivity) : Screen(act) {
             k.addView(small("\"카톡 알림 받기\"를 누르면 카카오 동의 화면이 열려요. 로그인하고 두 항목에 동의한 뒤 앱으로 돌아오면 알림 목록에 자동으로 추가돼요. 받는 사람은 보내는 계정의 카톡 친구여야 해요.", 12.5f), ctx.lp(MATCH, WRAP, 0f, 8, 0, 0, 0))
         }
 
+        // ----- 사진 인식 (Gemini) -----
+        val gm = section("사진 인식 (Gemini)")
+        val kv2 = repo.kakao
+        if (kv2 == null) gm.addView(small("불러오는 중이에요…"))
+        else {
+            val has = repo.hasGemini
+            gm.addView(ctx.hbox().apply { addView(ctx.pill(if (has) "키가 저장돼 있어요" else "키가 없어요", if (has) C.OK else C.WARN, if (has) C.OK_SOFT else C.WARN_SOFT, 12.5f)) }, ctx.lp(MATCH, WRAP, 0f, 0, 0, 0, 8))
+            gm.addView(small("물품 등록 화면에서 라벨을 찍으면 제품 이름과 유통기한을 읽어서 채워 줘요. Google Gemini의 무료 키가 필요해요. 키는 구글 시트의 설정 시트에 저장되고 가족 모두에게 적용돼요."), ctx.lp(MATCH, WRAP, 0f, 0, 0, 0, 10))
+            val et = ctx.input("AIza…로 시작하는 키를 붙여넣어요", "", max = 80)
+            gm.addView(et, ctx.lp(MATCH, WRAP, 0f, 0, 0, 0, 10))
+            gm.addView(ctx.hbox().apply {
+                addView(ctx.button("키 저장") { val k = et.text.toString().trim(); if (k.isEmpty()) toast(ctx, "키를 먼저 붙여넣어 주세요.") else repo.saveGeminiKey(k) { err -> if (err != null) toast(ctx, err) else { toast(ctx, "키를 저장했어요."); refresh() } } }, LinearLayout.LayoutParams(0, WRAP, 1f))
+                if (has) addView(ctx.button("키 지우기", false, true) { repo.clearGeminiKey { err -> if (err != null) toast(ctx, err) else { toast(ctx, "키를 지웠어요."); refresh() } } }, LinearLayout.LayoutParams(0, WRAP, 1f).also { it.leftMargin = ctx.dp(8) })
+            })
+            gm.addView(small("키 만드는 방법: ① 브라우저에서 aistudio.google.com/apikey 에 들어가 구글 계정으로 로그인해요. ② \"API 키 만들기\"를 누르고 프로젝트를 고르거나 새로 만들어요. ③ 나온 키(AIza…)를 복사해서 위에 붙여넣고 저장해요.", 12.5f), ctx.lp(MATCH, WRAP, 0f, 12, 0, 0, 6))
+            gm.addView(small("사진은 읽기 위해 Google로 전송돼요. 무료 키는 사진 내용이 서비스 개선에 쓰일 수 있으니 사람 얼굴이나 개인정보가 보이는 사진은 찍지 마세요. 읽은 결과는 틀릴 수 있어서, 저장 전에 꼭 확인해 주세요.", 12.5f))
+        }
+
         // ----- 정리 -----
         val o = section("정리")
         o.addView(row("🏷️", "보관 분류", "${repo.cats.size}개 · 이름 바꾸기·추가·삭제") { CatSheet.show(act) })

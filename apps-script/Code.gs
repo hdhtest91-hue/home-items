@@ -74,6 +74,7 @@ const SETTING_ROWS = [
   ['카카오 Client Secret', '', '카카오 로그인 > 보안 > Client Secret을 "사용함"으로 켰을 때만 입력'],
   ['알림 기준 일수', 3, '유통기한이 며칠 남았을 때부터 알릴지'],
   ['식품안전나라 인증키', '', '한국 가공식품 이름 검색(선택). foodsafetykorea.go.kr > 데이터활용서비스(OpenAPI) > 인증키 신청'],
+  ['제미나이 API 키', '', '사진으로 유통기한을 읽을 때 쓰는 Google Gemini API 키(선택). aistudio.google.com/apikey 에서 만들고, 앱의 더보기 > 사진 인식에서 넣어도 돼요'],
 ];
 const KAKAO_SCOPE = 'friends,talk_message';
 
@@ -118,6 +119,7 @@ function api(action, pin, payload) {
     case 'productSearch': return productSearch_(payload);
     case 'photoSearch': return photoSearch_(payload);
     case 'productImage': return productImage_(payload);
+    case 'scanLabel': return scanLabel_(payload);
     // 앱의 ⚙️ 설정 화면 (구글 시트를 열지 않고 설정할 수 있게)
     case 'settings': return settingsView_();
     case 'saveSettings': saveSettings_(payload); return settingsView_();
@@ -146,6 +148,7 @@ function settingsView_() {
     keyMasked: s.key ? s.key.slice(0, 4) + '••••' + s.key.slice(-4) : '',
     hasSecret: !!s.secret,
     foodKeyMasked: s.foodKey ? s.foodKey.slice(0, 3) + '••••' + s.foodKey.slice(-3) : '',
+    geminiKeyMasked: (s.geminiKey || p.getProperty('GEMINI_KEY')) ? '있음' : '',
     days: s.days,
     redirect: appUrl_(),
     connected: !!p.getProperty('KAKAO_REFRESH'),
@@ -205,6 +208,12 @@ function saveSettings_(p) {
     const fk = String(p.foodKey).trim();
     if (!/^[A-Za-z0-9]{16,64}$/.test(fk)) throw new Error('식품안전나라 인증키 형식이 아니에요. 인증키 화면에서 키를 그대로 복사해 주세요.');
     setSetting_('식품안전나라 인증키', fk);
+  }
+  if (p.clearGemini) setSetting_('제미나이 API 키', '');
+  else if (p.geminiKey) {
+    const gk = String(p.geminiKey).trim();
+    if (!/^AIza[0-9A-Za-z_-]{20,60}$/.test(gk)) throw new Error('Gemini API 키 모양이 아니에요. aistudio.google.com/apikey 에서 만든 키(AIza…로 시작)를 그대로 복사해 주세요.');
+    setSetting_('제미나이 API 키', gk);
   }
   if (p.days != null) {
     const d = Math.floor(Number(p.days));
@@ -305,6 +314,7 @@ function settings_() {
     secret: map['카카오 Client Secret'] || '',
     days: Math.max(0, Math.min(60, Number(map['알림 기준 일수']) || 3)),
     foodKey: map['식품안전나라 인증키'] || '',
+    geminiKey: map['제미나이 API 키'] || '',
   };
 }
 
@@ -615,6 +625,93 @@ function photoSearch_(p) {
   return out;
 }
 // 고른 사진을 서버가 받아서 data URL로 돌려줘요. 허용한 이미지 서버 주소만 가져와요.
+// ---------------------------------------------------------------- 사진으로 제품명·유통기한 읽기 (Gemini)
+
+const MAX_SCAN_B64 = 3000000; // 사진 글자 수 한도 (약 2.2MB)
+const LABEL_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    name: { type: 'STRING' }, expiry: { type: 'STRING' }, label: { type: 'STRING' }, madeDate: { type: 'STRING' },
+    shelfMonths: { type: 'NUMBER' }, shelfDays: { type: 'NUMBER' }, note: { type: 'STRING' },
+  },
+  required: ['name', 'expiry', 'label', 'madeDate', 'shelfMonths', 'shelfDays', 'note'],
+};
+const LABEL_PROMPT = '이 사진은 식품이나 생활용품 포장의 라벨이에요. 제품명과 소비기한(유통기한)을 읽어 JSON으로 알려 주세요.\n' +
+  '규칙:\n' +
+  '1. 날짜는 모두 YYYY-MM-DD 형식으로 써요. 연도가 두 자리면 앞에 20을 붙여요. (예: 26.12.10 → 2026-12-10)\n' +
+  '2. expiry에는 "소비기한", "유통기한", "EXP", "Best before", "USE BY", "까지" 옆에 적힌 날짜만 넣어요. 제조일, 생산일, MFG, 포장일은 expiry가 아니에요.\n' +
+  '3. 제조일(madeDate)과 "제조일로부터 N개월(또는 N일)"만 적혀 있고 소비기한 날짜가 없으면 expiry는 비워 두고 madeDate와 shelfMonths(또는 shelfDays)를 채워요.\n' +
+  '4. 날짜가 여러 개면 소비기한·유통기한 표시가 붙은 날짜를 골라요. 월과 일의 순서가 헷갈리면 연.월.일 순서(한국식)로 읽고 note에 적어요.\n' +
+  '5. 글자가 흐리거나 확실하지 않으면 추측하지 말고 빈 문자열(숫자는 0)로 두고, note에 이유를 한국어 한 문장으로 적어요.\n' +
+  '6. name에는 브랜드와 제품명을 짧게(예: 서울우유 흰우유 1L) 적고, 용량이 보이면 함께 적어요. 라벨이 아니면 모두 비워 두세요.';
+
+function geminiLabel_(key, img, mime) {
+  const body = {
+    contents: [{ parts: [{ text: LABEL_PROMPT }, { inline_data: { mime_type: mime, data: img } }] }],
+    generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: LABEL_SCHEMA },
+  };
+  const custom = String(props_().getProperty('GEMINI_MODEL') || '').trim();
+  const models = (custom ? [custom] : []).concat(['gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-flash-latest']);
+  let last = '';
+  for (let i = 0; i < models.length; i++) {
+    const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + models[i] + ':generateContent',
+      { method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': key }, payload: JSON.stringify(body), muteHttpExceptions: true });
+    const code = res.getResponseCode(), text = res.getContentText();
+    if (code === 200) {
+      let j = null; try { j = JSON.parse(text); } catch (e) { }
+      const t = j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts && j.candidates[0].content.parts.map(x => x.text || '').join('');
+      if (t) { try { return JSON.parse(t); } catch (e) { last = 'EMPTY'; continue; } }
+      last = 'EMPTY'; continue;
+    }
+    last = String(code);
+    if (code === 401 || code === 403) throw new Error('KEY');
+    if (code === 400 && /API key|API_KEY/i.test(text)) throw new Error('KEY');
+    // 404(모델 없음), 429(한도), 5xx(서버 바쁨)은 다음 모델로 넘어가요
+  }
+  throw new Error('AI_' + last);
+}
+
+function normDate_(s) {
+  s = String(s || '').trim(); if (!s) return '';
+  let m = /^(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})/.exec(s), y, mo, d;
+  if (m) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+  else if ((m = /^(\d{2})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})$/.exec(s))) { y = 2000 + +m[1]; mo = +m[2]; d = +m[3]; }
+  else if ((m = /^(\d{4})(\d{2})(\d{2})$/.exec(s))) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+  else return '';
+  const t = new Date(Date.UTC(y, mo - 1, d));
+  if (y < 2000 || y > 2100 || t.getUTCFullYear() !== y || t.getUTCMonth() !== mo - 1 || t.getUTCDate() !== d) return '';
+  return y + '-' + ('0' + mo).slice(-2) + '-' + ('0' + d).slice(-2);
+}
+function addToDate_(ymd, months, days) {
+  const p = ymd.split('-').map(Number); let y = p[0], mo = p[1] - 1 + (months || 0); y += Math.floor(mo / 12); mo = ((mo % 12) + 12) % 12;
+  const last = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate(); // 달이 짧으면 그 달의 마지막 날로
+  const t = new Date(Date.UTC(y, mo, Math.min(p[2], last) + (days || 0)));
+  return t.getUTCFullYear() + '-' + ('0' + (t.getUTCMonth() + 1)).slice(-2) + '-' + ('0' + t.getUTCDate()).slice(-2);
+}
+
+function scanLabel_(p) {
+  const key = String(settings_().geminiKey || props_().getProperty('GEMINI_KEY') || '').trim();
+  if (!key) throw new Error('사진 인식을 쓰려면 Gemini 키가 필요해요. 앱의 더보기 → 사진 인식에서 키를 넣어 주세요.');
+  const img = String((p && p.image) || '').replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
+  if (img.length < 20) throw new Error('사진을 읽지 못했어요. 다시 찍어 주세요.');
+  if (img.length > MAX_SCAN_B64) throw new Error('사진이 너무 커요. 다시 찍어 주세요.');
+  const mime = /^iVBOR/.test(img) ? 'image/png' : /^UklGR/.test(img) ? 'image/webp' : 'image/jpeg';
+  let r;
+  try { r = geminiLabel_(key, img, mime); }
+  catch (e) {
+    const m = String(e.message || e);
+    if (m === 'KEY') throw new Error('Gemini 키가 맞지 않아요. 더보기 → 사진 인식에서 키를 다시 확인해 주세요.');
+    if (m === 'AI_429') throw new Error('지금 사진 인식 사용량이 많아요. 잠시 후 다시 해 주세요. (무료 키는 하루 사용 한도가 있어요)');
+    if (m === 'AI_EMPTY') throw new Error('사진에서 글자를 읽지 못했어요. 라벨이 잘 보이게 가까이에서 다시 찍어 주세요.');
+    throw new Error('사진 인식 서버가 바빠요. 잠시 후 다시 해 주세요. (' + m.replace('AI_', '') + ')');
+  }
+  const out = { name: plain_(r.name).slice(0, 60), expiry: normDate_(r.expiry), label: plain_(r.label).slice(0, 20), madeDate: normDate_(r.madeDate), computed: false, note: plain_(r.note).slice(0, 120), today: todayStr_() };
+  const sm = Math.max(0, Math.min(120, Math.floor(Number(r.shelfMonths) || 0))), sd = Math.max(0, Math.min(3650, Math.floor(Number(r.shelfDays) || 0)));
+  if (!out.expiry && out.madeDate && (sm || sd)) { out.expiry = addToDate_(out.madeDate, sm, sd); out.computed = true; out.label = '제조일 + ' + (sm ? sm + '개월' : sd + '일'); }
+  out.expired = !!out.expiry && out.expiry < out.today;
+  return out;
+}
+
 function productImage_(p) {
   const url = String((p && p.url) || '').trim().replace(/^http:/, 'https:');
   if (!IMG_HOST_RE.test(url) || url.length > 600) throw new Error('가져올 수 없는 사진 주소예요.');

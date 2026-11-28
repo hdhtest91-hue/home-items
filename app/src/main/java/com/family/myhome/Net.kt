@@ -19,6 +19,19 @@ object Net {
         else -> code.removePrefix("Error: ")
     }
 
+    // 제품 사진 후보(작은 그림)를 내려받아요. 기본은 https 만 허용하고, 크기도 제한해요.
+    fun fetchBytes(url: String, maxBytes: Int = 600_000, allowHttp: Boolean = false): ByteArray? {
+        try {
+            if (!(url.startsWith("https://") || (allowHttp && url.startsWith("http://")))) return null
+            val c = URL(url).openConnection() as HttpURLConnection
+            c.connectTimeout = 10000; c.readTimeout = 15000; c.instanceFollowRedirects = true; c.setRequestProperty("User-Agent", "Mozilla/5.0")
+            if (c.responseCode != 200) { c.disconnect(); return null }
+            val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(8192)
+            c.inputStream.use { s -> while (true) { val n = s.read(buf); if (n < 0) break; out.write(buf, 0, n); if (out.size() > maxBytes) { c.disconnect(); return null } } }
+            c.disconnect(); return out.toByteArray()
+        } catch (e: Exception) { return null }
+    }
+
     fun post(url: String, action: String, pin: String, payload: Any?, connectMs: Int = 15000, readMs: Int = 60000): Res {
         try {
             val body = Json.encode(linkedMapOf("action" to action, "pin" to pin, "payload" to payload)).toByteArray(Charsets.UTF_8)

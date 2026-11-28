@@ -51,6 +51,49 @@ object Photos {
         } catch (e: Exception) { null }
     }
 
+    // 라벨 읽기용 사진: 글자가 읽히도록 긴 변 1280px로 줄이고 JPEG 글자(base64)로 바꿔요. 실패하면 null.
+    fun scanJpeg(ctx: Context, uri: Uri): String? {
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+            var sample = 1
+            while (opts.outWidth / sample > 2600 || opts.outHeight / sample > 2600) sample *= 2
+            var bmp = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) } ?: return null
+            val rot = try { ctx.contentResolver.openInputStream(uri)?.use { s ->
+                when (ExifInterface(s).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f; ExifInterface.ORIENTATION_ROTATE_180 -> 180f; ExifInterface.ORIENTATION_ROTATE_270 -> 270f; else -> 0f }
+            } ?: 0f } catch (e: Exception) { 0f }
+            val scale = Math.min(1f, 1280f / Math.max(bmp.width, bmp.height))
+            if (scale < 1f || rot != 0f) { val m = Matrix(); m.postScale(scale, scale); if (rot != 0f) m.postRotate(rot); val b2 = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true); if (b2 !== bmp) bmp.recycle(); bmp = b2 }
+            for (q in intArrayOf(85, 75, 65, 55)) {
+                val out = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.JPEG, q, out)
+                val s = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                if (s.length <= 2_200_000) { bmp.recycle(); return s }
+            }
+            bmp.recycle(); null
+        } catch (e: Exception) { null }
+    }
+
+    // 인터넷에서 고른 사진(data URL 또는 사진 파일 내용)을 목록용 작은 사진(긴 변 240px, 40,000글자 이하)으로 줄여요.
+    fun shrinkToThumb(source: String): String? {
+        return try {
+            val i = source.indexOf("base64,"); val bytes = Base64.decode(if (i >= 0) source.substring(i + 7) else source, Base64.DEFAULT)
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            for (side in intArrayOf(240, 200, 160, 120)) {
+                val scale = Math.min(1f, side.toFloat() / Math.max(bmp.width, bmp.height))
+                val small = if (scale < 1f) Bitmap.createScaledBitmap(bmp, Math.max(1, Math.round(bmp.width * scale)), Math.max(1, Math.round(bmp.height * scale)), true) else bmp
+                for (q in intArrayOf(80, 70, 60, 50, 40)) {
+                    val out = ByteArrayOutputStream(); small.compress(Bitmap.CompressFormat.JPEG, q, out)
+                    val s = PREFIX + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    if (s.length <= MAX_CHARS) { if (small !== bmp) small.recycle(); bmp.recycle(); return s }
+                }
+                if (small !== bmp) small.recycle()
+            }
+            bmp.recycle(); null
+        } catch (e: Exception) { null }
+    }
+
     fun bitmap(dataUrl: String): Bitmap? {
         if (dataUrl.isEmpty()) return null
         val key = dataUrl.length.toString() + ":" + dataUrl.hashCode()

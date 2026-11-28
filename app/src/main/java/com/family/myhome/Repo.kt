@@ -230,6 +230,33 @@ class Repo private constructor(private val app: Context) {
     fun kakaoStart(cb: (String?, String, String) -> Unit) = kakaoWrite("kakaoStart", null) { e, m -> cb(e, (m?.get("url") as? String) ?: "", (m?.get("state") as? String) ?: "") }
     fun kakaoResult(state: String, cb: (String?, Map<String, Any?>?) -> Unit) = kakaoWrite("kakaoResult", mapOf("state" to state), cb)
 
+    // ---------- 사진으로 읽기 · 제품 검색 ----------
+    val hasGemini: Boolean get() = ((kakao?.get("geminiKeyMasked") as? String) ?: "").isNotEmpty()
+    fun scanLabel(base64: String, cb: (String?, Protocol.ScanResult?) -> Unit) {
+        call("scanLabel", mapOf("image" to base64)) { r ->
+            if (!r.ok) cb(Net.friendlyError(r.error), null)
+            else { val s = try { Protocol.parseScan(r.data) } catch (e: Exception) { null }; if (s == null) cb("서버 응답을 읽지 못했어요.", null) else cb(null, s) }
+        }
+    }
+    fun productSearch(q: String, cb: (String?, Protocol.SearchResult?) -> Unit) {
+        call("productSearch", mapOf("q" to q)) { r ->
+            if (!r.ok) cb(Net.friendlyError(r.error), null)
+            else { val s = try { Protocol.parseSearch(r.data) } catch (e: Exception) { null }; if (s == null) cb("서버 응답을 읽지 못했어요.", null) else cb(null, s) }
+        }
+    }
+    fun photoSearch(q: String, cb: (String?, List<Protocol.PhotoCand>?) -> Unit) {
+        call("photoSearch", mapOf("q" to q)) { r -> if (r.ok) cb(null, Protocol.parsePhotos((r.data as? Map<*, *>)?.get("photos"))) else cb(Net.friendlyError(r.error), null) }
+    }
+    // 고른 사진을 서버가 가져오고, 앱이 목록용 작은 사진(data URL)으로 줄여서 돌려줘요
+    fun productImage(url: String, cb: (String?, String?) -> Unit) {
+        call("productImage", mapOf("url" to url)) { r ->
+            val d = (r.data as? Map<*, *>)?.get("dataUrl") as? String
+            if (!r.ok || d == null) cb(Net.friendlyError(r.error.ifEmpty { "사진을 가져오지 못했어요." }), null) else cb(null, d)
+        }
+    }
+    fun saveGeminiKey(key: String, cb: (String?) -> Unit) = kakaoWrite("saveSettings", mapOf("geminiKey" to key)) { e, _ -> cb(e) }
+    fun clearGeminiKey(cb: (String?) -> Unit) = kakaoWrite("saveSettings", mapOf("clearGemini" to true)) { e, _ -> cb(e) }
+
     // ---------- 연결 ----------
     fun connect(newUrl: String, newPin: String, name: String, cb: (String?) -> Unit) {
         val oldUrl = url; val oldPin = pin

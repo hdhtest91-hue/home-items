@@ -59,5 +59,22 @@ object Protocol {
         return intArrayOf(x, y, w, h)
     }
 
+    // ----- 사진으로 읽기 / 제품 검색 -----
+    class ScanResult(val name: String, val expiry: String, val label: String, val madeDate: String, val computed: Boolean, val note: String, val expired: Boolean)
+    class Product(val name: String, val brand: String, val image: String)
+    class PhotoCand(val image: String, val site: String)
+    class SearchResult(val products: List<Product>, val photos: List<PhotoCand>, val hasKakao: Boolean, val hasFood: Boolean, val foodErr: String, val kakaoErr: String)
+
+    fun parseScan(data: Any?): ScanResult {
+        val m = data as? Map<*, *> ?: throw IllegalArgumentException("서버 응답 모양이 달라요.")
+        return ScanResult(str(m, "name"), str(m, "expiry"), str(m, "label"), str(m, "madeDate"), m["computed"] == true, str(m, "note"), m["expired"] == true)
+    }
+    fun parsePhotos(list: Any?): List<PhotoCand> = (list as? List<*> ?: emptyList<Any?>()).mapNotNull { it as? Map<*, *> }.map { PhotoCand(str(it, "image"), str(it, "site")) }.filter { it.image.startsWith("https://") }
+    fun parseSearch(data: Any?): SearchResult {
+        val m = data as? Map<*, *> ?: throw IllegalArgumentException("서버 응답 모양이 달라요.")
+        val products = (m["results"] as? List<*> ?: emptyList<Any?>()).mapNotNull { it as? Map<*, *> }.map { Product(str(it, "name"), str(it, "brand"), str(it, "image")) }.filter { it.name.isNotEmpty() }
+        return SearchResult(products, parsePhotos(m["photos"]), m["hasKakao"] == true, m["hasFood"] == true, str(m, "foodErr"), str(m, "kakaoErr"))
+    }
+
     fun newId(): String = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
 }
