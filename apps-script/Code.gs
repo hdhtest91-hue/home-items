@@ -211,8 +211,9 @@ function saveSettings_(p) {
   }
   if (p.clearGemini) setSetting_('제미나이 API 키', '');
   else if (p.geminiKey) {
-    const gk = String(p.geminiKey).trim();
-    if (!/^AIza[0-9A-Za-z_-]{20,60}$/.test(gk)) throw new Error('Gemini API 키 모양이 아니에요. aistudio.google.com/apikey 에서 만든 키(AIza…로 시작)를 그대로 복사해 주세요.');
+    const gk = String(p.geminiKey).trim().replace(/^["']|["']$/g, '');
+    // 키는 AIza…, AQ… 처럼 시작이 달라질 수 있어서 시작 글자는 보지 않고, 영문·숫자·. _ - 로 된 긴 글자인지만 확인해요
+    if (!/^[0-9A-Za-z._~+\/=-]{20,300}$/.test(gk)) throw new Error('Gemini API 키 모양이 아니에요. 키를 앞뒤 빈칸 없이 그대로 복사해 붙여넣어 주세요. (영문·숫자로 된 20글자 이상의 긴 글이에요)');
     setSetting_('제미나이 API 키', gk);
   }
   if (p.days != null) {
